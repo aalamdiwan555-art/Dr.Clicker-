@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+
+    <!-- Outer Circular Ring (Branding Ring) -->
+    <path
+        android:pathData="M48,8C25.9,8 8,25.9 8,48s17.9,40 40,40s40,-17.9 40,-40S70.1,8 48,8z M48,82C29.2,82 14,66.8 14,48S29.2,14 48,14s34,15.2 34,34S66.8,82 48,82z"
+        android:fillColor="#38BDF8" />
+
+    <!-- Innermost Circular Shield Backing -->
+    <path
+        android:pathData="M48,18C31.4,18 18,31.4 18,48s13.4,30 30,30s30,-13.4 30,-30S64.6,18 48,18z"
+        android:fillColor="#0F172A" />
+
+    <!-- Cyber-Medical Cross Symbol ("Dr." representation) -->
+    <path
+        android:pathData="M42,28 h12 v14 h14 v12 h-14 v14 h-12 v-14 h-14 v-12 h14 z"
+        android:fillColor="#0284C7" />
+    <path
+        android:pathData="M44,30 h8 v14 h14 v8 h-14 v14 h-8 v-14 h-14 v-8 h14 z"
+        android:fillColor="#38BDF8" />
+
+    <!-- Automation Lightning Spark / Clicking Force ("Clicker" representation) -->
+    <path
+        android:pathData="M52,36 L40,50 h10 L44,62 L56,48 h-10 z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Steering Wheel Ring Background Shadow -->
+    <path
+        android:pathData="M48,22 C33.7,22 22,33.7 22,48 L24,48 C24,34.8 34.8,24 48,24"
+        android:fillColor="#00000000"
+        android:strokeColor="#1E293B"
+        android:strokeWidth="1" />
+</vector>

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Dr. Clicker Pro</string>
+    <string name="accessibility_desc">Utility service for Dr. Clicker Pro that parses delivery fares and distances to assist partners in filtering and automating their workflow.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Dr. Clicker Pro",
+  "description": "Enterprise-grade workflow automation and task assist utility for delivery partners and logistics drivers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
