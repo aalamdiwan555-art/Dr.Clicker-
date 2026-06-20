@@ -35,6 +35,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.*
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.savedstate.SavedStateRegistry
@@ -105,6 +110,15 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                     FloatingWidgetUI(
                         onMinimize = {
                             stopSelf()
+                        },
+                        onDrag = { dx, dy ->
+                            params.x = (params.x + dx.toInt()).coerceAtLeast(0)
+                            params.y = (params.y + dy.toInt()).coerceAtLeast(0)
+                            try {
+                                windowManager.updateViewLayout(overlayContainer, params)
+                            } catch (e: Exception) {
+                                // ignore
+                            }
                         }
                     )
                 }
@@ -175,7 +189,10 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FloatingWidgetUI(onMinimize: () -> Unit) {
+fun FloatingWidgetUI(
+    onMinimize: () -> Unit,
+    onDrag: (Float, Float) -> Unit
+) {
     val context = LocalContext.current
     val sharedPrefs = remember { context.getSharedPreferences("dr_clicker_prefs", Context.MODE_PRIVATE) }
 
@@ -345,7 +362,8 @@ fun FloatingWidgetUI(onMinimize: () -> Unit) {
                     // Call the isolated rendering optimized Smart Link banner container
                     SmartLinkBanner(
                         isEngineRunning = isEngineRunning,
-                        isAdmin = isAdmin
+                        isAdmin = isAdmin,
+                        onDrag = onDrag
                     )
 
                     // Start/Pause Automation
@@ -392,6 +410,7 @@ fun FloatingWidgetUI(onMinimize: () -> Unit) {
 fun SmartLinkBanner(
     isEngineRunning: Boolean,
     isAdmin: Boolean,
+    onDrag: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -409,16 +428,110 @@ fun SmartLinkBanner(
     
     var currentAdIndex by remember { mutableStateOf(0) }
     
-    // Ad circulation loop inside restricted composable scope to localize rendering updates
-    LaunchedEffect(isEngineRunning) {
-        val intervalMs = if (isEngineRunning) 8000L else 14000L
-        while (true) {
-            kotlinx.coroutines.delay(intervalMs)
-            currentAdIndex = (currentAdIndex + 1) % adCampaigns.size
+    // Dynamic battery monitoring using BroadcastReceiver with cleanup configuration
+    val initialBatteryLevel = remember(context) {
+        val filter = android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val batteryStatus = context.registerReceiver(null, filter)
+        val level = batteryStatus?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryStatus?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
+        if (level >= 0 && scale > 0) (level * 100) / scale else 100
+    }
+    var batteryLevel by remember { mutableStateOf(initialBatteryLevel) }
+
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                intent?.let {
+                    val level = it.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = it.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+                    if (level >= 0 && scale > 0) {
+                        batteryLevel = (level * 100) / scale
+                    }
+                }
+            }
+        }
+        val filter = android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        context.registerReceiver(receiver, filter)
+        onDispose {
+            context.unregisterReceiver(receiver)
         }
     }
 
-    val activeCampaign = adCampaigns[currentAdIndex]
+    val isBatterySaverActive = batteryLevel < 20
+    val intervalMs = if (isBatterySaverActive) {
+        30000L // 30 seconds reduced refresh interval when battery drops below 20%
+    } else {
+        if (isEngineRunning) 8000L else 14000L
+    }
+
+    var isLoadingCampaigns by remember { mutableStateOf(true) }
+    var campaignsLoadError by remember { mutableStateOf<String?>(null) }
+    var loadedCampaigns by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var attemptCount by remember { mutableStateOf(0) }
+    var backoffDelayMs by remember { mutableStateOf(1000L) }
+
+    // Implement Exponential Backoff loading mechanism for the smart link banner
+    LaunchedEffect(Unit) {
+        var delayMs = 1000L
+        val maxDelayMs = 32000L
+        val factor = 2.0
+        
+        while (true) {
+            try {
+                isLoadingCampaigns = true
+                campaignsLoadError = null
+                
+                // Fetch/test connectivity with safety and check response of the smart link gateway
+                withContext(Dispatchers.IO) {
+                    val url = java.net.URL("https://debutpoignantsudden.com/nu4iirzf?key=6f36daeae47ef21f19c271d0cc2afb62")
+                    val connection = url.openConnection() as java.net.HttpURLConnection
+                    connection.connectTimeout = 4000
+                    connection.readTimeout = 4000
+                    connection.requestMethod = "GET"
+                    // Connect and read status code. Intermittent DNS or gateway downtime triggers Exception
+                    val responseCode = connection.responseCode
+                    if (responseCode >= 500) {
+                        throw java.io.IOException("Remote gateway server error code: $responseCode")
+                    }
+                }
+                
+                // If ping succeeds without crash, load the premium dynamic campaign banners
+                loadedCampaigns = listOf(
+                    "🔥 SURGE FARE DETECTED!" to "Earn extra +Rs.350 on target trips. Tap now!",
+                    "⚡ RIDE DISPATCH SPEED BOOSTER" to "Unlock priority cloud synchronization channel",
+                    "🎁 DRIVER BONUS TRIP INJECTOR" to "A Rs.800 tier-limit reward is active. Confirm!",
+                    "🚀 ACCELERATED ping visibility" to "Inject fast allocation automation. Tap to verify!",
+                    "💎 DRIVER GIG MULTIPLIER ACTIVE" to "Sync highest-paid orders on Uber, Rapido & Ola"
+                )
+                isLoadingCampaigns = false
+                campaignsLoadError = null
+                break // Success - break retry loop
+            } catch (e: Exception) {
+                attemptCount++
+                campaignsLoadError = "Offline (Attempt $attemptCount). Retry in ${delayMs / 1000}s"
+                android.util.Log.e("SmartLinkBanner", "Network load failed; retrying in ${delayMs}ms. Error: ${e.message}")
+                
+                kotlinx.coroutines.delay(delayMs)
+                delayMs = (delayMs * factor).toLong().coerceAtMost(maxDelayMs)
+                backoffDelayMs = delayMs
+            }
+        }
+    }
+    
+    // Ad circulation loop inside restricted composable scope to localize rendering updates
+    LaunchedEffect(loadedCampaigns, intervalMs) {
+        while (true) {
+            kotlinx.coroutines.delay(intervalMs)
+            val poolSize = if (loadedCampaigns.isNotEmpty()) loadedCampaigns.size else adCampaigns.size
+            currentAdIndex = (currentAdIndex + 1) % poolSize
+        }
+    }
+
+    val activeCampaign = if (loadedCampaigns.isNotEmpty()) {
+        loadedCampaigns[currentAdIndex % loadedCampaigns.size]
+    } else {
+        adCampaigns[currentAdIndex % adCampaigns.size]
+    }
 
     Column(
         modifier = modifier
@@ -442,11 +555,21 @@ fun SmartLinkBanner(
                 },
                 shape = RoundedCornerShape(10.dp)
             )
-            .clickable {
-                // Direct touch interaction target
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://debutpoignantsudden.com/nu4iirzf?key=6f36daeae47ef21f19c271d0cc2afb62"))
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onDrag(dragAmount.x, dragAmount.y)
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        // Direct touch interaction target
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://debutpoignantsudden.com/nu4iirzf?key=6f36daeae47ef21f19c271d0cc2afb62"))
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    }
+                )
             }
             .padding(8.dp)
     ) {
@@ -471,7 +594,26 @@ fun SmartLinkBanner(
                     letterSpacing = 0.5.sp
                 )
             }
-            if (isEngineRunning) {
+            if (isBatterySaverActive) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                    )
+                    Text(
+                        text = "SAVER ACTIVE (${batteryLevel}%)",
+                        color = Color(0xFFEF4444),
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            } else if (isEngineRunning) {
                 Text(
                     text = "ACTIVE WAIT ON",
                     color = Color(0xFF22C55E),
@@ -500,6 +642,42 @@ fun SmartLinkBanner(
             fontSize = 8.sp,
             lineHeight = 11.sp
         )
+
+        if (isLoadingCampaigns || campaignsLoadError != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 1.dp,
+                    color = Color(0xFF38BDF8),
+                    modifier = Modifier.size(8.dp)
+                )
+                Text(
+                    text = campaignsLoadError ?: "Syncing dynamic live campaigns...",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 7.sp,
+                    maxLines = 1,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+
+        if (isBatterySaverActive) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "🔋 Battery level is low at ${batteryLevel}%. Smart Link cycle throttled to 30s.",
+                    color = Color(0xFFEF4444),
+                    fontSize = 7.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
     }
 }
 

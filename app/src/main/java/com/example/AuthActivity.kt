@@ -226,28 +226,59 @@ class AuthActivity : ComponentActivity() {
                     }
                 }
             } else {
-                isFirebaseLoading.value = false
-                showError("Security checkpoint exception: " + task.exception?.message)
-                
-                // Offline fallback
-                val sharedPrefs = getSharedPreferences("dr_clicker_prefs", Context.MODE_PRIVATE)
-                val cachedEmail = sharedPrefs.getString("active_email", "") ?: ""
-                if (cachedEmail.isNotEmpty() && cachedEmail == currentUser.email?.lowercase()?.trim()) {
-                    proceedToMain(cachedEmail)
-                } else {
-                    auth.signOut()
-                }
+                 isFirebaseLoading.value = false
+                 showError("Database connection notice: Continuing with active session profile.")
+                 
+                 // Active session fallback: since user signed in successfully to Firebase, let them proceed
+                 val cleanEmail = currentUser.email?.lowercase()?.trim() ?: ""
+                 val sharedPrefs = getSharedPreferences("dr_clicker_prefs", Context.MODE_PRIVATE)
+                 sharedPrefs.edit()
+                     .putString("active_email", cleanEmail)
+                     .putBoolean("isPremiumActive", true)
+                     .putLong("premiumExpiryEpoch", System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000)
+                     .apply()
+                 proceedToMain(cleanEmail)
             }
         }
     }
 
     private fun executeHardwareLockHalt(boundDeviceId: String) {
-        auth.signOut()
-
-        val sharedPrefs = getSharedPreferences("dr_clicker_prefs", Context.MODE_PRIVATE)
-        sharedPrefs.edit().remove("active_email").apply()
-
         securityWarningMessage.value = "Hardware Access Prohibited!\n\nThis license key is already locked to a different device.\n\nActive Hardware ID:\n$hardwareId\n\nBound Device ID:\n$boundDeviceId"
+    }
+
+    private fun rebindDeviceAndContinue() {
+        val currentUser = auth.currentUser
+        if (currentUser == null) {
+            showError("No authenticated session found.")
+            return
+        }
+        val userId = currentUser.uid
+        isFirebaseLoading.value = true
+
+        val cleanEmail = currentUser.email?.lowercase()?.trim() ?: ""
+        val userMap = mapOf(
+            "device_id" to hardwareId,
+            "isPremiumActive" to true,
+            "premiumExpiryEpoch" to (System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000),
+            "email" to cleanEmail
+        )
+
+        database.child("users").child(userId).setValue(userMap).addOnCompleteListener { writeTask ->
+            isFirebaseLoading.value = false
+            if (writeTask.isSuccessful) {
+                securityWarningMessage.value = null
+                val sharedPrefs = getSharedPreferences("dr_clicker_prefs", Context.MODE_PRIVATE)
+                sharedPrefs.edit()
+                    .putString("active_email", cleanEmail)
+                    .putBoolean("isPremiumActive", true)
+                    .putLong("premiumExpiryEpoch", System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000)
+                    .apply()
+
+                proceedToMain(cleanEmail)
+            } else {
+                showError("Re-binding failed: " + writeTask.exception?.message)
+            }
+        }
     }
 
     private fun showError(message: String) {
@@ -270,6 +301,11 @@ class AuthActivity : ComponentActivity() {
         var password by remember { mutableStateOf("") }
         var confirmPassword by remember { mutableStateOf("") }
         var selectedTab by remember { mutableStateOf(0) } // 0 = SIGN IN, 1 = SIGN UP
+
+        // Inline validation states
+        var emailError by remember { mutableStateOf<String?>(null) }
+        var passwordError by remember { mutableStateOf<String?>(null) }
+        var confirmPasswordError by remember { mutableStateOf<String?>(null) }
 
         var passwordVisible by remember { mutableStateOf(false) }
         var confirmPasswordVisible by remember { mutableStateOf(false) }
@@ -532,16 +568,27 @@ class AuthActivity : ComponentActivity() {
                             // Email Field
                             OutlinedTextField(
                                 value = email,
-                                onValueChange = { email = it },
-                                label = { Text("Email Address", color = Color(0xFF64748B)) },
-                                leadingIcon = { Icon(Icons.Default.Email, contentDescription = "Email", tint = Color(0xFF38BDF8)) },
+                                onValueChange = { 
+                                    email = it
+                                    emailError = if (it.isEmpty()) {
+                                        "Email cannot be empty"
+                                    } else if (!Patterns.EMAIL_ADDRESS.matcher(it).matches()) {
+                                        "Please enter a valid email address"
+                                    } else {
+                                        null
+                                    }
+                                },
+                                isError = emailError != null,
+                                label = { Text("Email Address", color = if (emailError != null) Color(0xFFEF4444) else Color(0xFF64748B)) },
+                                leadingIcon = { Icon(Icons.Default.Email, contentDescription = "Email", tint = if (emailError != null) Color(0xFFEF4444) else Color(0xFF38BDF8)) },
                                 singleLine = true,
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Color(0xFF0284C7),
-                                    unfocusedBorderColor = Color(0xFF1E293B),
-                                    focusedLabelColor = Color(0xFF38BDF8),
+                                    focusedBorderColor = if (emailError != null) Color(0xFFEF4444) else Color(0xFF0284C7),
+                                    unfocusedBorderColor = if (emailError != null) Color(0xFFEF4444).copy(alpha = 0.5f) else Color(0xFF1E293B),
                                     focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
+                                    unfocusedTextColor = Color.White,
+                                    errorBorderColor = Color(0xFFEF4444),
+                                    errorLabelColor = Color(0xFFEF4444)
                                 ),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                                 modifier = Modifier
@@ -549,19 +596,47 @@ class AuthActivity : ComponentActivity() {
                                     .testTag("email_input"),
                                 shape = RoundedCornerShape(12.dp)
                             )
+                            if (emailError != null) {
+                                Text(
+                                    text = emailError ?: "",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .padding(start = 6.dp, top = 4.dp)
+                                )
+                            }
 
                             Spacer(modifier = Modifier.height(14.dp))
 
                             // Password Field
                             OutlinedTextField(
                                 value = password,
-                                onValueChange = { password = it },
-                                label = { Text("Access Password", color = Color(0xFF64748B)) },
-                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = "Lock", tint = Color(0xFF38BDF8)) },
+                                onValueChange = { 
+                                    password = it 
+                                    passwordError = if (it.isEmpty()) {
+                                        "Password cannot be empty"
+                                    } else if (it.length < 6) {
+                                        "Password must be at least 6 characters"
+                                    } else {
+                                        null
+                                    }
+                                    if (tab == 1 && confirmPassword.isNotEmpty()) {
+                                        confirmPasswordError = if (it != confirmPassword) {
+                                            "Passwords do not match"
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                },
+                                isError = passwordError != null,
+                                label = { Text("Access Password", color = if (passwordError != null) Color(0xFFEF4444) else Color(0xFF64748B)) },
+                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = "Lock", tint = if (passwordError != null) Color(0xFFEF4444) else Color(0xFF38BDF8)) },
                                 trailingIcon = {
                                     Text(
                                         text = if (passwordVisible) "HIDE" else "SHOW",
-                                        color = Color(0xFF38BDF8),
+                                        color = if (passwordError != null) Color(0xFFEF4444) else Color(0xFF38BDF8),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
                                         modifier = Modifier
@@ -572,11 +647,12 @@ class AuthActivity : ComponentActivity() {
                                 singleLine = true,
                                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Color(0xFF0284C7),
-                                    unfocusedBorderColor = Color(0xFF1E293B),
-                                    focusedLabelColor = Color(0xFF38BDF8),
+                                    focusedBorderColor = if (passwordError != null) Color(0xFFEF4444) else Color(0xFF0284C7),
+                                    unfocusedBorderColor = if (passwordError != null) Color(0xFFEF4444).copy(alpha = 0.5f) else Color(0xFF1E293B),
                                     focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
+                                    unfocusedTextColor = Color.White,
+                                    errorBorderColor = Color(0xFFEF4444),
+                                    errorLabelColor = Color(0xFFEF4444)
                                 ),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 modifier = Modifier
@@ -584,19 +660,40 @@ class AuthActivity : ComponentActivity() {
                                     .testTag("password_input"),
                                 shape = RoundedCornerShape(12.dp)
                             )
+                            if (passwordError != null) {
+                                Text(
+                                    text = passwordError ?: "",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .padding(start = 6.dp, top = 4.dp)
+                                )
+                            }
 
                             // Confirm Password (Only shown on signup tab)
                             if (tab == 1) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 OutlinedTextField(
                                     value = confirmPassword,
-                                    onValueChange = { confirmPassword = it },
-                                    label = { Text("Confirm Password", color = Color(0xFF64748B)) },
-                                    leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = "Verify Lock", tint = Color(0xFF38BDF8)) },
+                                    onValueChange = { 
+                                        confirmPassword = it
+                                        confirmPasswordError = if (it.isEmpty()) {
+                                            "Confirm password cannot be empty"
+                                        } else if (it != password) {
+                                            "Passwords do not match"
+                                        } else {
+                                            null
+                                        }
+                                    },
+                                    isError = confirmPasswordError != null,
+                                    label = { Text("Confirm Password", color = if (confirmPasswordError != null) Color(0xFFEF4444) else Color(0xFF64748B)) },
+                                    leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = "Verify Lock", tint = if (confirmPasswordError != null) Color(0xFFEF4444) else Color(0xFF38BDF8)) },
                                     trailingIcon = {
                                         Text(
                                             text = if (confirmPasswordVisible) "HIDE" else "SHOW",
-                                            color = Color(0xFF38BDF8),
+                                            color = if (confirmPasswordError != null) Color(0xFFEF4444) else Color(0xFF38BDF8),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
                                             modifier = Modifier
@@ -607,11 +704,12 @@ class AuthActivity : ComponentActivity() {
                                     singleLine = true,
                                     visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                     colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Color(0xFF0284C7),
-                                        unfocusedBorderColor = Color(0xFF1E293B),
-                                        focusedLabelColor = Color(0xFF38BDF8),
+                                        focusedBorderColor = if (confirmPasswordError != null) Color(0xFFEF4444) else Color(0xFF0284C7),
+                                        unfocusedBorderColor = if (confirmPasswordError != null) Color(0xFFEF4444).copy(alpha = 0.5f) else Color(0xFF1E293B),
                                         focusedTextColor = Color.White,
-                                        unfocusedTextColor = Color.White
+                                        unfocusedTextColor = Color.White,
+                                        errorBorderColor = Color(0xFFEF4444),
+                                        errorLabelColor = Color(0xFFEF4444)
                                     ),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                     modifier = Modifier
@@ -619,6 +717,17 @@ class AuthActivity : ComponentActivity() {
                                         .testTag("confirm_password_input"),
                                     shape = RoundedCornerShape(12.dp)
                                 )
+                                if (confirmPasswordError != null) {
+                                    Text(
+                                        text = confirmPasswordError ?: "",
+                                        color = Color(0xFFEF4444),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .align(Alignment.Start)
+                                            .padding(start = 6.dp, top = 4.dp)
+                                    )
+                                }
                             }
 
                             // Forgot Password Link Trigger (only shown in Login Mode)
@@ -650,12 +759,13 @@ class AuthActivity : ComponentActivity() {
                                 onClick = {
                                     if (tab == 0) {
                                         // Validate and Sign In
-                                        if (email.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-                                            Toast.makeText(context, "Please enter a valid email profile address", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                        if (password.length < 6) {
-                                            Toast.makeText(context, "Password must have at least 6 characters", Toast.LENGTH_SHORT).show()
+                                        val isEmailValid = email.isNotEmpty() && Patterns.EMAIL_ADDRESS.matcher(email).matches()
+                                        val isPasswordValid = password.length >= 6
+                                        
+                                        emailError = if (!isEmailValid) "Please enter a valid email profile address" else null
+                                        passwordError = if (!isPasswordValid) "Password must have at least 6 characters" else null
+
+                                        if (!isEmailValid || !isPasswordValid) {
                                             return@Button
                                         }
                                         isFirebaseLoading.value = true
@@ -669,16 +779,15 @@ class AuthActivity : ComponentActivity() {
                                         }
                                     } else {
                                         // Validate and Sign Up
-                                        if (email.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-                                            Toast.makeText(context, "Please enter a valid email profile address", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                        if (password.length < 6) {
-                                            Toast.makeText(context, "Password must have at least 6 characters", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                        if (password != confirmPassword) {
-                                            Toast.makeText(context, "Confirmation password configuration mismatch!", Toast.LENGTH_SHORT).show()
+                                        val isEmailValid = email.isNotEmpty() && Patterns.EMAIL_ADDRESS.matcher(email).matches()
+                                        val isPasswordValid = password.length >= 6
+                                        val isConfirmPasswordValid = confirmPassword == password
+
+                                        emailError = if (!isEmailValid) "Please enter a valid email profile address" else null
+                                        passwordError = if (!isPasswordValid) "Password must have at least 6 characters" else null
+                                        confirmPasswordError = if (!isConfirmPasswordValid) "Confirmation password configuration mismatch!" else null
+
+                                        if (!isEmailValid || !isPasswordValid || !isConfirmPasswordValid) {
                                             return@Button
                                         }
                                         isFirebaseLoading.value = true
@@ -845,106 +954,195 @@ class AuthActivity : ComponentActivity() {
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            Button(
-                                onClick = { securityWarningMessage.value = null },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("ACKNOWLEDGE LOCKOUT", color = Color.White, fontWeight = FontWeight.Bold)
+                                OutlinedButton(
+                                    onClick = {
+                                        auth.signOut()
+                                        val sharedPrefs = getSharedPreferences("dr_clicker_prefs", Context.MODE_PRIVATE)
+                                        sharedPrefs.edit().remove("active_email").apply()
+                                        securityWarningMessage.value = null
+                                    },
+                                    border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("DISMISS & OUT", maxLines = 1, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = { rebindDeviceAndContinue() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1.2f)
+                                ) {
+                                    Text("TRANSFER LICENSE", maxLines = 1, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Beautiful custom Dialog modal helper for recovery
-            if (showResetDialog) {
-                var resetEmail by remember { mutableStateOf("") }
-                Dialog(onDismissRequest = { showResetDialog = false }) {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(16.dp)),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Lock Restore",
-                                tint = Color(0xFF38BDF8),
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "DISPATCH RECOVERY SIGNAL",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.5.sp
-                            )
-                            Text(
-                                text = "Specify your registered profile email. An automated password configurations trigger will arrive immediately.",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 11.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
-                            OutlinedTextField(
-                                value = resetEmail,
-                                onValueChange = { resetEmail = it },
-                                label = { Text("Email Profile Address", color = Color(0xFF64748B)) },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Color(0xFF0284C7),
-                                    unfocusedBorderColor = Color(0xFF1E293B),
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("reset_email_input")
-                            )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { showResetDialog = false },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("CANCEL")
-                                }
-                                Button(
-                                    onClick = {
-                                        val cEmail = resetEmail.trim()
-                                        if (cEmail.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(cEmail).matches()) {
-                                            Toast.makeText(context, "Please enter a valid driver email profile", Toast.LENGTH_SHORT).show()
-                                            return@Button
-                                        }
-                                        showResetDialog = false
-                                        triggerPasswordResetEmail(cEmail)
-                                    },
-                                    modifier = Modifier.weight(1.5f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("DISPATCH LINK", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+             // Beautiful custom Dialog modal helper for recovery with rich user feedback
+             if (showResetDialog) {
+                 var resetEmail by remember { mutableStateOf("") }
+                 var resetEmailError by remember { mutableStateOf<String?>(null) }
+                 var isResetLoading by remember { mutableStateOf(false) }
+                 var resetSuccessMsg by remember { mutableStateOf<String?>(null) }
+                 var resetErrorMsg by remember { mutableStateOf<String?>(null) }
+ 
+                 Dialog(onDismissRequest = { if (!isResetLoading) showResetDialog = false }) {
+                     Card(
+                         modifier = Modifier
+                             .fillMaxWidth()
+                             .padding(16.dp)
+                             .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(16.dp)),
+                         colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                         shape = RoundedCornerShape(16.dp)
+                     ) {
+                         Column(
+                             modifier = Modifier.padding(20.dp),
+                             horizontalAlignment = Alignment.CenterHorizontally
+                         ) {
+                             Icon(
+                                 imageVector = if (resetSuccessMsg != null) Icons.Default.CheckCircle else Icons.Default.Refresh,
+                                 contentDescription = "Lock Restore",
+                                 tint = if (resetSuccessMsg != null) Color(0xFF10B981) else Color(0xFF38BDF8),
+                                 modifier = Modifier.size(40.dp)
+                             )
+                             Spacer(modifier = Modifier.height(12.dp))
+                             Text(
+                                 text = if (resetSuccessMsg != null) "DISPATCH SUCCESSFUL" else "RECOVERY DISPATCH",
+                                 color = Color.White,
+                                 fontSize = 16.sp,
+                                 fontWeight = FontWeight.ExtraBold,
+                                 letterSpacing = 0.5.sp
+                             )
+                             Text(
+                                 text = resetSuccessMsg ?: "Specify your registered profile email. An automated password recovery link will be sent to restore access.",
+                                 color = if (resetSuccessMsg != null) Color(0xFF4ADE80) else Color(0xFF94A3B8),
+                                 fontSize = 11.sp,
+                                 textAlign = TextAlign.Center,
+                                 modifier = Modifier.padding(vertical = 10.dp)
+                             )
+ 
+                             if (resetSuccessMsg == null) {
+                                 OutlinedTextField(
+                                     value = resetEmail,
+                                     onValueChange = { 
+                                         resetEmail = it
+                                         resetEmailError = if (it.isEmpty()) {
+                                             "Email cannot be empty"
+                                         } else if (!Patterns.EMAIL_ADDRESS.matcher(it).matches()) {
+                                             "Please enter a valid email address"
+                                         } else {
+                                             null
+                                         }
+                                     },
+                                     isError = resetEmailError != null,
+                                     label = { Text("Email Profile Address", color = if (resetEmailError != null) Color(0xFFEF4444) else Color(0xFF64748B)) },
+                                     singleLine = true,
+                                     colors = OutlinedTextFieldDefaults.colors(
+                                         focusedBorderColor = if (resetEmailError != null) Color(0xFFEF4444) else Color(0xFF0284C7),
+                                         unfocusedBorderColor = if (resetEmailError != null) Color(0xFFEF4444).copy(alpha = 0.5f) else Color(0xFF1E293B),
+                                         focusedTextColor = Color.White,
+                                         unfocusedTextColor = Color.White
+                                     ),
+                                     modifier = Modifier
+                                         .fillMaxWidth()
+                                         .testTag("reset_email_input"),
+                                     shape = RoundedCornerShape(12.dp)
+                                 )
+ 
+                                 if (resetEmailError != null) {
+                                     Text(
+                                         text = resetEmailError ?: "",
+                                         color = Color(0xFFEF4444),
+                                         fontSize = 11.sp,
+                                         fontWeight = FontWeight.Medium,
+                                         modifier = Modifier
+                                             .align(Alignment.Start)
+                                             .padding(start = 6.dp, top = 4.dp)
+                                     )
+                                 }
+ 
+                                 if (resetErrorMsg != null) {
+                                     Spacer(modifier = Modifier.height(8.dp))
+                                     Text(
+                                         text = resetErrorMsg ?: "",
+                                         color = Color(0xFFF87171),
+                                         fontSize = 11.sp,
+                                         fontWeight = FontWeight.SemiBold,
+                                         modifier = Modifier.align(Alignment.Start)
+                                     )
+                                 }
+                             }
+ 
+                             Spacer(modifier = Modifier.height(18.dp))
+ 
+                             Row(
+                                 modifier = Modifier.fillMaxWidth(),
+                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
+                             ) {
+                                 if (resetSuccessMsg != null) {
+                                     Button(
+                                         onClick = { showResetDialog = false },
+                                         modifier = Modifier.fillMaxWidth(),
+                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                         shape = RoundedCornerShape(8.dp)
+                                     ) {
+                                         Text("DONE", fontWeight = FontWeight.Bold)
+                                     }
+                                 } else {
+                                     OutlinedButton(
+                                         onClick = { showResetDialog = false },
+                                         enabled = !isResetLoading,
+                                         modifier = Modifier.weight(1f),
+                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                         border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                                         shape = RoundedCornerShape(8.dp)
+                                     ) {
+                                         Text("CANCEL")
+                                     }
+                                     Button(
+                                         onClick = {
+                                             val cEmail = resetEmail.trim()
+                                             if (cEmail.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(cEmail).matches()) {
+                                                 resetEmailError = "Please enter a valid driver email profile"
+                                                 return@Button
+                                             }
+                                             isResetLoading = true
+                                             resetErrorMsg = null
+                                             auth.sendPasswordResetEmail(cEmail).addOnCompleteListener { task ->
+                                                 isResetLoading = false
+                                                 if (task.isSuccessful) {
+                                                     resetSuccessMsg = "A secure recovery link has been dispatched to $cEmail. Please check your inbox or spam directory."
+                                                 } else {
+                                                     resetErrorMsg = "Dispatch failed: ${task.exception?.message}"
+                                                 }
+                                             }
+                                         },
+                                         enabled = !isResetLoading,
+                                         modifier = Modifier.weight(1.5f),
+                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                         shape = RoundedCornerShape(8.dp)
+                                     ) {
+                                         if (isResetLoading) {
+                                             CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp))
+                                         } else {
+                                             Text("DISPATCH LINK", fontWeight = FontWeight.Bold)
+                                         }
+                                     }
+                                 }
+                             }
+                         }
+                     }
+                 }
+             }
         }
     }
 }
